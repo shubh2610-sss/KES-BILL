@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Keshav Billing Pro</title>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+<!-- jsPDF -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+body{font-family:Arial;background:#0f0f18;color:white;margin:0}
+.container{display:flex}
+.sidebar{width:200px;background:#1c1c2b;padding:15px}
+.sidebar button{width:100%;margin:5px 0;padding:10px;background:#333;color:white;border:none}
+.main{flex:1;padding:15px}
+.card{background:#1e1e2f;padding:15px;margin:10px 0;border-radius:10px}
+table{width:100%;border-collapse:collapse}
+th,td{border:1px solid #444;padding:6px;text-align:center}
+input,select{width:100%;padding:6px;margin:5px;background:#222;color:white;border:1px solid #555}
+.billCard{padding:10px;margin:10px;background:#222;border-radius:8px}
+button{cursor:pointer}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<div class="sidebar">
+  <button onclick="show('bill')">🧾 Create Bill</button>
+  <button onclick="show('history')">📁 History</button>
+</div>
+
+<div class="main">
+
+<div id="billPage" class="card">
+  <h2>Create Bill</h2>
+
+  <input id="customer" placeholder="Customer Name">
+  <input id="phone" placeholder="Phone">
+  <input id="email" placeholder="Email">
+  <input id="address" placeholder="Address">
+
+  <input type="file" id="logoInput">
+
+  <input type="date" id="date">
+  <select id="paymentMode">
+    <option>Cash</option>
+    <option>UPI</option>
+    <option>Online</option>
+    <option>Due</option>
+  </select>
+
+  <table id="items">
+    <tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th><th></th></tr>
+  </table>
+
+  <button onclick="addItem()">+ Add Item</button>
+
+  <h3>Total ₹ <span id="total">0</span></h3>
+
+  <button onclick="saveBill()">💾 Save</button>
+</div>
+
+<div id="historyPage" class="card" style="display:none;">
+  <input id="search" placeholder="Search Customer..." oninput="renderHistory()">
+  <div id="list"></div>
+</div>
+
+</div>
+</div>
+
+<script>
+
+// 🔥 FIREBASE CONFIG
+const firebaseConfig = {
+  apiKey: "AIzaSyA3ljp16VY58mMK5jUMRKy_AZML6NPG9DY",
+  authDomain: "kbill-acded.firebaseapp.com",
+  projectId: "kbill-acded"
+};
+
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+
+let bills = [];
+
+// PAGE SWITCH
+function show(p){
+  billPage.style.display = p==="bill"?"block":"none";
+  historyPage.style.display = p==="history"?"block":"none";
+}
+
+// ADD ITEM
+function addItem(){
+  let r = items.insertRow();
+  r.innerHTML = `
+  <td><input></td>
+  <td><input type="number" oninput="calc()"></td>
+  <td><input type="number" oninput="calc()"></td>
+  <td>0</td>
+  <td><button onclick="this.parentElement.parentElement.remove();calc()">❌</button></td>`;
+}
+
+// CALC
+function calc(){
+  let t=0;
+  for(let i=1;i<items.rows.length;i++){
+    let r=items.rows[i];
+    let q=Number(r.cells[1].children[0].value)||0;
+    let p=Number(r.cells[2].children[0].value)||0;
+    let x=q*p;
+    r.cells[3].innerText=x;
+    t+=x;
+  }
+  total.innerText=t;
+}
+
+// AUTO INVOICE
+async function getNextInvoice(){
+  let ref = db.collection("meta").doc("invoice");
+  let doc = await ref.get();
+  let num = doc.exists ? doc.data().last + 1 : 1;
+  await ref.set({last:num});
+  return "INV-"+String(num).padStart(3,'0');
+}
+
+// SAVE
+async function saveBill(){
+
+  let logoBase64 = "";
+  let file = logoInput.files[0];
+  if(file){
+    logoBase64 = await toBase64(file);
+  }
+
+  let billNo = await getNextInvoice();
+
+  let data={
+    billNo,
+    customer: customer.value,
+    phone: phone.value,
+    email: email.value,
+    address: address.value,
+    date: date.value,
+    paymentMode: paymentMode.value,
+    total: Number(total.innerText),
+    logo: logoBase64,
+    items:[]
+  };
+
+  for(let i=1;i<items.rows.length;i++){
+    let r=items.rows[i];
+    let name=r.cells[0].children[0].value;
+    let qty=Number(r.cells[1].children[0].value);
+    let price=Number(r.cells[2].children[0].value);
+    if(name) data.items.push({name,qty,price});
+  }
+
+  await db.collection("bills").add(data);
+  alert("Saved ✅");
+  location.reload();
+}
+
+// LOAD
+db.collection("bills").onSnapshot(s=>{
+  bills=s.docs.map(d=>({id:d.id,...d.data()}));
+  renderHistory();
+});
+
+// HISTORY
+function renderHistory(){
+  list.innerHTML="";
+  let s=search.value.toLowerCase();
+
+  bills.forEach(b=>{
+    if(s && !b.customer.toLowerCase().includes(s)) return;
+
+    list.innerHTML+=`
+    <div class="billCard">
+      <h3>${b.customer}</h3>
+      <p>${b.billNo} | ₹ ${b.total}</p>
+      <button onclick="printBill('${b.id}',true)">👁 Preview</button>
+      <button onclick="printBill('${b.id}',false)">⬇ Download</button>
+      <button onclick="del('${b.id}')">🗑️</button>
+    </div>`;
+  });
+}
+
+// DELETE
+function del(id){
+  db.collection("bills").doc(id).delete();
+}
+
+// NUMBER TO WORDS
+function numberToWords(num){
+  let a=["","One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten","Eleven","Twelve","Thirteen","Fourteen","Fifteen","Sixteen","Seventeen","Eighteen","Nineteen"];
+  let b=["","","Twenty","Thirty","Forty","Fifty","Sixty","Seventy","Eighty","Ninety"];
+  if(num==0) return "Zero";
+  function convert(n){
+    if(n<20) return a[n];
+    if(n<100) return b[Math.floor(n/10)]+" "+a[n%10];
+    if(n<1000) return a[Math.floor(n/100)]+" Hundred "+convert(n%100);
+    if(n<100000) return convert(Math.floor(n/1000))+" Thousand "+convert(n%1000);
+    if(n<10000000) return convert(Math.floor(n/100000))+" Lakh "+convert(n%100000);
+    return convert(Math.floor(n/10000000))+" Crore "+convert(n%10000000);
+  }
+  return convert(num);
+}
+
+// BASE64
+function toBase64(file){
+  return new Promise((res)=>{
+    let r=new FileReader();
+    r.readAsDataURL(file);
+    r.onload=()=>res(r.result);
+  });
+}
+
+// 🔥 PDF INVOICE
+function printBill(id,preview){
+
+  let b=bills.find(x=>x.id===id);
+  const { jsPDF } = window.jspdf;
+  let doc=new jsPDF();
+
+  doc.rect(5,5,200,287);
+
+  if(b.logo){
+    doc.addImage(b.logo,"PNG",10,10,30,20);
+  }
+
+  doc.setFont("helvetica","bold");
+  doc.setFontSize(18);
+  doc.text("KESHAV PHOTO ARTS",105,18,null,null,"center");
+
+  doc.setFontSize(10);
+  doc.setFont("helvetica","normal");
+  doc.text("M G ROAD, PORBANDAR",105,25,null,null,"center");
+  doc.text("Mobile: 9499743838",105,30,null,null,"center");
+  doc.text("Email: keshav.photo.arts@gmail.com",105,35,null,null,"center");
+
+  doc.setFontSize(12);
+  doc.text("INVOICE",170,18);
+
+  doc.setFontSize(10);
+  doc.text("Invoice No: "+b.billNo,140,45);
+  doc.text("Date: "+b.date,140,52);
+
+  doc.rect(10,45,95,40);
+  doc.text("Bill To:",12,52);
+  doc.text(b.customer,12,60);
+  doc.text("Phone: "+(b.phone||""),12,67);
+  doc.text(b.address||"",12,74);
+
+  doc.rect(110,45,85,40);
+  doc.text("Payment Details:",112,52);
+  doc.text("Mode: "+b.paymentMode,112,60);
+
+  let y=90;
+
+  doc.rect(10,y,180,10);
+  doc.text("Item",12,y+7);
+  doc.text("Qty",85,y+7);
+  doc.text("Price",115,y+7);
+  doc.text("Amount",155,y+7);
+
+  y+=10;
+
+  b.items.forEach(i=>{
+    let amt=i.qty*i.price;
+    doc.rect(10,y,180,10);
+    doc.text(String(i.name),12,y+7);
+    doc.text(String(i.qty),90,y+7,null,null,"right");
+    doc.text(String(i.price),125,y+7,null,null,"right");
+    doc.text(String(amt),175,y+7,null,null,"right");
+    y+=10;
+  });
+
+  doc.rect(110,y,80,12);
+  doc.text("Total:",115,y+8);
+  doc.text("₹ "+b.total,185,y+8,null,null,"right");
+
+  y+=20;
+
+  doc.text("Amount in Words:",10,y);
+  let words=numberToWords(b.total);
+  doc.text(words+" Rupees Only",10,y+7);
+
+  y+=20;
+
+  doc.text("Terms & Conditions:",10,y);
+  doc.text("1. Goods once sold will not be taken back",10,y+7);
+  doc.text("2. Payment must be cleared within time",10,y+13);
+  doc.text("3. Subject to local jurisdiction",10,y+19);
+
+  doc.text("Authorized Signature",140,y+40);
+  doc.line(140,y+43,190,y+43);
+
+  doc.line(10,270,190,270);
+  doc.setFontSize(9);
+  doc.text("Thank you for your business!",105,275,null,null,"center");
+
+  if(preview){
+    window.open(doc.output("bloburl"));
+  } else {
+    doc.save("Invoice_"+b.billNo+".pdf");
+  }
+}
+
+window.onload=()=>addItem();
+
+</script>
+
+</body>
+</html>
